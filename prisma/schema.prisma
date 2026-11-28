@@ -89,6 +89,13 @@ model users {
   watched_movies  watched_movies[]
 }
 
+model password_reset_limits {
+  email_hash        String   @id
+  window_started_at DateTime @default(now())
+  sent_count        Int      @default(1)
+  last_sent_at      DateTime @default(now())
+}
+
 model watched_movies {
   username   String
   door       Int

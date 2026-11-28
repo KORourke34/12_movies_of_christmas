@@ -32,6 +32,8 @@ const validNewPassword = (password) =>
   Buffer.byteLength(password, 'utf8') <= 72;
 const hashResetToken = (token) =>
   crypto.createHash('sha256').update(token).digest('hex');
+const hashResetEmail = (email) =>
+  crypto.createHmac('sha256', SECRET).update(email).digest('hex');
 if (production && (!process.env.SECRET || Buffer.byteLength(SECRET, 'utf8') < 32)) {
   throw new Error('Production requires a SECRET of at least 32 bytes');
 }
@@ -160,6 +162,37 @@ const passwordRateLimit = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many password attempts. Please try again later.' },
 });
+
+async function allowPasswordResetEmail(email) {
+  const emailHash = hashResetEmail(email);
+  const reservations = await prisma.$queryRaw`
+    INSERT INTO "password_reset_limits"
+      ("email_hash", "window_started_at", "sent_count", "last_sent_at")
+    VALUES (${emailHash}, NOW(), 1, NOW())
+    ON CONFLICT ("email_hash") DO UPDATE
+    SET
+      "window_started_at" = CASE
+        WHEN "password_reset_limits"."window_started_at" <= NOW() - INTERVAL '24 hours'
+        THEN NOW()
+        ELSE "password_reset_limits"."window_started_at"
+      END,
+      "sent_count" = CASE
+        WHEN "password_reset_limits"."window_started_at" <= NOW() - INTERVAL '24 hours'
+        THEN 1
+        ELSE "password_reset_limits"."sent_count" + 1
+      END,
+      "last_sent_at" = NOW()
+    WHERE
+      "password_reset_limits"."window_started_at" <= NOW() - INTERVAL '24 hours'
+      OR (
+        "password_reset_limits"."sent_count" < 10
+        AND "password_reset_limits"."last_sent_at" <= NOW() - INTERVAL '2 minutes'
+      )
+    RETURNING 1
+  `;
+  return reservations.length > 0;
+}
+
 const registrationRateLimit = rateLimit({
   windowMs: 60 * 60_000,
   limit: 10,
@@ -480,15 +513,6 @@ app.post('/api/password/forgot', passwordRateLimit, async (req, res) => {
   });
   if (!user) return res.json({ ok: true, message: genericMessage });
 
-  const resetToken = crypto.randomBytes(32).toString('hex');
-  await prisma.users.update({
-    where: { username: user.username },
-    data: {
-      resetTokenHash: hashResetToken(resetToken),
-      resetTokenExpires: new Date(Date.now() + 30 * 60_000),
-    },
-  });
-
   const apiKey = process.env.BREVO_API_KEY;
   const senderEmail = process.env.BREVO_SENDER_EMAIL;
   if (!apiKey || !senderEmail) {
@@ -501,6 +525,19 @@ app.post('/api/password/forgot', passwordRateLimit, async (req, res) => {
     console.error('APP_BASE_URL is not configured');
     return res.json({ ok: true, message: genericMessage });
   }
+
+  if (!(await allowPasswordResetEmail(email))) {
+    return res.json({ ok: true, message: genericMessage });
+  }
+
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  await prisma.users.update({
+    where: { username: user.username },
+    data: {
+      resetTokenHash: hashResetToken(resetToken),
+      resetTokenExpires: new Date(Date.now() + 30 * 60_000),
+    },
+  });
 
   const resetUrl =
     `${baseUrl}/reset-password.html?token=${encodeURIComponent(resetToken)}`;
