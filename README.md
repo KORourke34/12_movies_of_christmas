@@ -44,6 +44,11 @@ Run one app instance against the SQLite database. The login/signup throttles
 keep their counters in process memory, and this setup is not intended for a
 multi-instance deployment.
 
+Password reset emails are limited to one send per email address every two
+minutes and at most 10 sends in a rolling 24-hour period. The server stores
+hashed email addresses and enforces these limits in the database; the reset
+form also displays a two-minute countdown.
+
 `ADMIN_USER` and `ADMIN_PASS` bootstrap the admin account on every start. Keep
 these values stable and private; changing `ADMIN_PASS` rotates that account's
 password at the next restart. Use the admin page to create friend accounts.
